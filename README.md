@@ -3,7 +3,7 @@
 An Android browser built on the system WebView, written in Kotlin with Jetpack Compose. Its main idea is the carousel/horizontal tab
 view known from Opera: tabs and tab groups are cards you swipe through, with a strip of thumbnails below to scrub quickly. It also aims to be simpler with only the features I (=Rame) Need.
 
-See [BROWSER_SUMMARY.md](BROWSER_SUMMARY.md) for what it does, how the code is organised and the open issues. This summary is made by Claude.
+See [BROWSER_SUMMARY.md](BROWSER_SUMMARY.md) for what it does, how the code is organised and the open issues. This summary is made by Claude and it may have inaccuracies due to it being made before the latest versions.
 
 ## Building
 
