@@ -1,0 +1,24 @@
+# Gradle and build output
+.gradle/
+build/
+*/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Android Studio
+.idea/
+*.iml
+local.properties
+
+# Your own signing key and its passwords: never put these on GitHub
+keystore.properties
+*.jks
+*.keystore
+
+# Generated and system files
+*.apk
+*.aab
+*.log
+.DS_Store
+Thumbs.db
