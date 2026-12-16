@@ -92,7 +92,8 @@ Compose BOM 2026.09.00. The whole project zip can be opened as it is; or copy `a
 - Media: a script in every page (`MEDIA_JS` in `MediaPlayback.kt`) reports playing video and audio; `MediaPlayback` shows it in a
   media session and notification (play/pause, previous/next when the page offers them), so earbuds and the lock screen can control
   it. A foreground service keeps the app alive while something plays. Private tabs are never shown.
-- Rotation: in the screen rotation mode "Rotation button" (which ignores the system's rotation and its own button), the browser's own button appears above the toolbar, in the lower left corner (lower right in landscape), after the phone has
+- Hold the name of a tab or group card and move the finger sideways to read the whole name (the card is not picked up then).
+- Rotation: in the screen rotation mode "Rotation button" (which ignores the system's rotation and its own button), the browser's own button shows for 5 seconds after the phone has been turned over 60 degrees (and stayed there half a second); it needs the phone back within 50 degrees of the app's direction before it can show again; above the toolbar, in the lower left corner (lower right in landscape), after the phone has
   been turned to within 20 degrees of an upright, left or right position and stayed there for a moment.
 - Tab reordering: the card follows the finger and swaps places with a neighbour once it passes half a slot; the
   carousel itself stays still and scrolls a page only when the finger rests at the screen edge.

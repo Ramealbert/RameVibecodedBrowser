@@ -99,6 +99,7 @@ class Tab(val id: Long, groupId: Long? = null) {
     var snapshotStale = false // the page has changed since its saved copy was made
     var offlineForced = false // the network failed: the page is being shown from its saved copy
     var fromCopy = false // the page that is loading was answered from the saved copy
+    var cacheRetried = false // a page that failed with a cache error has been loaded afresh once
     var painted by mutableStateOf(false)
     var pageTranslating by mutableStateOf(false)
     var pageTranslated by mutableStateOf(false)
@@ -682,6 +683,9 @@ class BrowserState(private val ctx: Context) {
     /** Set by the tab view: makes the cards after a closing card slide in to its place. */
     var closingHook: ((Long) -> Unit)? = null
 
+    /** Where the title of each card is on the screen: holding a title reads it, holding anywhere else picks the card up. */
+    val titleRects = HashMap<Long, androidx.compose.ui.geometry.Rect>()
+
     fun closeTabSliding(t: Tab) {
         closingHook?.invoke(t.id)
         closeTab(t)
@@ -1042,43 +1046,58 @@ class BrowserState(private val ctx: Context) {
 
     // ---------- the browser's own rotation button ----------
 
-    var rotateTarget by mutableStateOf<Int?>(null) // the orientation the phone is held in, when it differs from the app's
-    var rotateStamp by mutableIntStateOf(0)
+    var rotateTarget by mutableStateOf<Int?>(null) // the orientation the phone is held in, shown as a button for a few seconds
+    private var rotateDismissed = false // the button has been shown and has gone: it needs the phone to come back first
     private var rotateCandidate: Int? = null
     private val rotateHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private val rotateApply = Runnable { rotateTarget = rotateCandidate; rotateStamp++ }
+    private val rotateApply = Runnable {
+        rotateTarget = rotateCandidate
+        rotateHandler.removeCallbacks(rotateHide)
+        rotateHandler.postDelayed(rotateHide, 5000) // visible for 5 seconds
+    }
+    private val rotateHide = Runnable { rotateTarget = null; rotateDismissed = true }
+
+    private fun angleBetween(a: Int, b: Int): Int { val d = kotlin.math.abs(a - b) % 360; return if (d > 180) 360 - d else d }
 
     /**
-     * Called by the sensor listener. The button is suggested only when the phone is held within 20 degrees of an upright,
-     * left or right position (so it has been turned well over 45 degrees) and has stayed there for a moment, and only while
-     * the screen rotation setting is "Rotation button". That mode ignores the system's rotation and its own button.
+     * Called by the sensor listener (only in the screen rotation mode "Rotation button", which ignores the system's rotation).
+     * The button shows when the phone has been turned over 60 degrees away from the way the app is turned, and has stayed
+     * there for half a second. It stays for 5 seconds. After that it needs the phone to come back to within 50 degrees of the
+     * app's own direction before it can show again; between 50 and 60 degrees nothing is reset or shown.
      */
     fun onDeviceOrientation(degrees: Int, displayRotation: Int) {
         val portrait = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         val landscape = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         val reverseLandscape = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
-        val want: Int? = when {
-            orientationMode != 4 -> null
-            degrees == android.view.OrientationEventListener.ORIENTATION_UNKNOWN -> null
-            degrees <= 20 || degrees >= 340 -> portrait
-            degrees in 70..110 -> reverseLandscape
-            degrees in 250..290 -> landscape
-            else -> null
-        }
-        val current = when (displayRotation) {
-            android.view.Surface.ROTATION_0 -> portrait
-            android.view.Surface.ROTATION_90 -> landscape
-            android.view.Surface.ROTATION_270 -> reverseLandscape
-            else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
-        }
-        if (want == null || want == current) {
-            rotateHandler.removeCallbacks(rotateApply)
-            rotateCandidate = null
-            if (want == current) rotateTarget = null
+        if (orientationMode != 4 || degrees == android.view.OrientationEventListener.ORIENTATION_UNKNOWN) {
+            rotateHandler.removeCallbacks(rotateApply); rotateHandler.removeCallbacks(rotateHide)
+            rotateCandidate = null; rotateTarget = null; rotateDismissed = false
             return
         }
-        if (want == rotateTarget) { rotateHandler.removeCallbacks(rotateApply); rotateCandidate = null; return } // already offered
-        if (want == rotateCandidate) return // already waiting for this one: the sensor reports all the time, the timer must keep running
+        // the sensor angle that matches how the app is turned now
+        val appAngle = when (displayRotation) {
+            android.view.Surface.ROTATION_0 -> 0
+            android.view.Surface.ROTATION_90 -> 270
+            android.view.Surface.ROTATION_270 -> 90
+            else -> 180
+        }
+        val away = angleBetween(degrees, appAngle)
+        if (away < 50) { // back near the app's own direction: the button is not needed and the next turn may show it again
+            rotateHandler.removeCallbacks(rotateApply); rotateHandler.removeCallbacks(rotateHide)
+            rotateCandidate = null; rotateTarget = null; rotateDismissed = false
+            return
+        }
+        if (away < 60 || rotateDismissed || rotateTarget != null) { // in between, already shown, or waiting for the reset
+            if (away < 60) { rotateHandler.removeCallbacks(rotateApply); rotateCandidate = null }
+            return
+        }
+        val want: Int? = when {
+            degrees <= 45 || degrees >= 315 -> portrait
+            degrees in 46..134 -> reverseLandscape
+            degrees in 226..314 -> landscape
+            else -> null
+        }
+        if (want == null || want == rotateCandidate) return // nothing to offer, or the half-second timer is already running for it
         rotateCandidate = want
         rotateHandler.removeCallbacks(rotateApply)
         rotateHandler.postDelayed(rotateApply, 500) // the phone has to stay turned for a moment
@@ -1088,7 +1107,9 @@ class BrowserState(private val ctx: Context) {
     fun rotateNow() {
         val a = ctx as? android.app.Activity ?: return
         rotateTarget?.let { a.requestedOrientation = it }
+        rotateHandler.removeCallbacks(rotateHide)
         rotateTarget = null
+        rotateDismissed = false
     }
 
     fun applyOrientation() {
@@ -1695,7 +1716,12 @@ class BrowserState(private val ctx: Context) {
     fun reload(t: Tab) {
         val wv = t.webView ?: return
         val u = t.url
-        if (u.contains("__cf_chl")) {
+        if (t.error != null && !u.contains("__cf_chl") && u.startsWith("http")) {
+            // a page that failed is not reloaded as the same history step (that repeats the failure, for example a cache miss
+            // after the tab has been unused for a long time): it is loaded afresh, as typing the address does
+            t.error = null
+            wv.loadUrl(u)
+        } else if (u.contains("__cf_chl")) {
             val uri = Uri.parse(u)
             val b = uri.buildUpon().clearQuery()
             uri.queryParameterNames.filter { !it.startsWith("__cf_chl") }.forEach { n -> uri.getQueryParameters(n).forEach { v -> b.appendQueryParameter(n, v) } }
@@ -1848,6 +1874,13 @@ class BrowserState(private val ctx: Context) {
             override fun onReceivedError(v: WebView, r: WebResourceRequest, e: android.webkit.WebResourceError) {
                 if (!r.isForMainFrame) return
                 val network = e.errorCode == WebViewClient.ERROR_HOST_LOOKUP || e.errorCode == WebViewClient.ERROR_CONNECT || e.errorCode == WebViewClient.ERROR_TIMEOUT
+                // a page restored from an old history step can have lost its cached copy: load the address afresh, once
+                if (e.description?.toString()?.contains("ERR_CACHE_MISS") == true && !t.cacheRetried) {
+                    t.cacheRetried = true
+                    val again = r.url.toString()
+                    v.post { v.loadUrl(again) }
+                    return
+                }
                 if (network && !t.offlineForced && offline.has(t.id)) {
                     // the connection is down although the phone says it is up: open the saved copy instead of the error page
                     t.offlineForced = true
@@ -1877,7 +1910,7 @@ class BrowserState(private val ctx: Context) {
                     return
                 }
                 val fromCopy = t.fromCopy
-                t.fromCopy = false; t.offlineForced = false
+                t.fromCopy = false; t.offlineForced = false; t.cacheRetried = false
                 if (!fromCopy) { t.snapshotStale = true; v.removeCallbacks(snapTask); v.postDelayed(snapTask, 3500) } // a copy for offline use, once the page has settled
                 sync(v, url); dark(v); if (!t.isPrivate) recordVisit(v.title, url)
                 // desktop sites: once more after loading, in case the page added its own viewport tag late or the start script did not run

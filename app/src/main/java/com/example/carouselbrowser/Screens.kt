@@ -774,12 +774,6 @@ fun BoxScope.OpenedBar(s: BrowserState) {
 @Composable
 fun BoxScope.RotateButton(s: BrowserState) {
     val target = s.rotateTarget
-    LaunchedEffect(s.rotateStamp) {
-        if (s.rotateTarget != null) {
-            delay(8000)
-            s.rotateTarget = null
-        }
-    }
     val landscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val above = with(LocalDensity.current) { s.bottomBarPx.toDp() } + 10.dp
     AnimatedVisibility(

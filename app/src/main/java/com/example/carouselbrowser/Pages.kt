@@ -84,6 +84,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -1145,6 +1146,7 @@ fun TabSwitcher(s: BrowserState) {
     fun slideShift(page: Int): Float = slideSlots(page) * pageStride()
 
     // ----- drag to reorder -----
+    var pagerOrigin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) } // the pager's place in the window
     var dragId by remember { mutableStateOf<Long?>(null) }
     var dragF by remember { mutableFloatStateOf(0f) } // finger offset from the centre slot, px
     val kicks = remember { mutableStateMapOf<Long, Kick>() }
@@ -1377,10 +1379,13 @@ fun TabSwitcher(s: BrowserState) {
                 HorizontalPager(
                     state = pager, userScrollEnabled = false, // the swipe below moves the pager, at the shared speed
                     contentPadding = PaddingValues(horizontal = 56.dp), pageSpacing = 0.dp,
-                    modifier = Modifier.fillMaxSize().pointerInput(pager) {
+                    modifier = Modifier.fillMaxSize().onGloballyPositioned { pagerOrigin = it.positionInWindow() }.pointerInput(pager) {
                         // hold a card to pick it up, then drag; this runs before the pager so it can take the gesture over
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            // holding a card's title reads the title instead (see ScrollableTitle); the card is not picked up
+                            val atWindow = down.position + pagerOrigin
+                            if (s.titleRects.values.any { it.contains(atWindow) }) return@awaitEachGesture
                             val slop = viewConfiguration.touchSlop
                             var cancelled = false
                             val timedOut = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
@@ -1753,8 +1758,10 @@ private fun TabCard(
                     if (picked) Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = Color.Black)
                     else if (fav != null) Image(fav.asImageBitmap(), null, Modifier.size(16.dp).clip(CircleShape))
                 }
-                Text((if (tab.isPrivate) "Private · " else "") + (if (tab.home) "New tab" else tab.title.ifBlank { tab.url.ifBlank { "New tab" } }), Modifier.weight(1f).padding(horizontal = 10.dp),
-                    color = onC, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                ScrollableTitle(
+                    s, tab.id, (if (tab.isPrivate) "Private · " else "") + (if (tab.home) "New tab" else tab.title.ifBlank { tab.url.ifBlank { "New tab" } }),
+                    onC, Modifier.weight(1f).padding(horizontal = 10.dp)
+                )
                 IconButton(onClick = { s.closeTabSliding(tab) }) { Icon(Icons.Default.Close, "Close tab", tint = onC) }
             }
             Box(Modifier.weight(1f).fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 6.dp)
@@ -1799,8 +1806,7 @@ private fun GroupCard(
                 Box(Modifier.size(26.dp).background(g.color, CircleShape), contentAlignment = Alignment.Center) {
                     Text("${e.tabs.size}", fontSize = 12.sp, color = Color.Black, fontWeight = FontWeight.Bold)
                 }
-                Text(g.name, Modifier.weight(1f).padding(horizontal = 10.dp), color = onC, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                ScrollableTitle(s, g.id, g.name, onC, Modifier.weight(1f).padding(horizontal = 10.dp))
                 IconButton(onClick = { s.groupDialog = GroupDialog.ConfirmClose(g.id) }) { Icon(Icons.Default.Close, "Close group", tint = onC) }
             }
             Column(Modifier.weight(1f).fillMaxWidth().padding(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1942,5 +1948,42 @@ private object WidthFirst : ContentScale {
         val sx = dstSize.width / srcSize.width
         val sy = dstSize.height / srcSize.height
         return androidx.compose.ui.layout.ScaleFactor(sx, maxOf(sx, sy))
+    }
+}
+
+
+/**
+ * The name on a card. Normally it is cut with "…" when it is too long. Hold it and move your finger left and right to read the
+ * whole name, as in the address bar. While a title is held the card is not picked up.
+ */
+@Composable
+private fun ScrollableTitle(s: BrowserState, key: Long, text: String, color: Color, modifier: Modifier) {
+    var reading by remember { mutableStateOf(false) }
+    var offset by remember { mutableFloatStateOf(0f) }
+    var textW by remember { mutableIntStateOf(0) }
+    var boxW by remember { mutableIntStateOf(0) }
+    DisposableEffect(key) { onDispose { s.titleRects.remove(key) } }
+    Box(
+        modifier.clipToBounds()
+            .onSizeChanged { boxW = it.width }
+            .onGloballyPositioned { c -> s.titleRects[key] = c.boundsInWindow() }
+            .pointerInput(Unit) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { reading = true; offset = 0f },
+                    onDragEnd = { reading = false; offset = 0f },
+                    onDragCancel = { reading = false; offset = 0f }
+                ) { change, drag ->
+                    change.consume()
+                    // the finger moves left: the end of the name comes into view
+                    offset = (offset - drag.x).coerceIn(0f, (textW - boxW).coerceAtLeast(0).toFloat())
+                }
+            }
+    ) {
+        Text(
+            text, color = color, maxLines = 1, softWrap = false, style = MaterialTheme.typography.titleMedium,
+            overflow = if (reading) TextOverflow.Clip else TextOverflow.Ellipsis,
+            modifier = if (reading) Modifier.wrapContentWidth(Alignment.Start, unbounded = true).offset { IntOffset(-offset.roundToInt(), 0) } else Modifier,
+            onTextLayout = { textW = it.size.width }
+        )
     }
 }
