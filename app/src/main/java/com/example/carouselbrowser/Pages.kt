@@ -102,6 +102,12 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.Popup
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
@@ -199,6 +205,9 @@ fun BrowserPage(s: BrowserState) {
     var findTotal by remember(tab.id) { mutableIntStateOf(0) }
     var barH by remember { mutableIntStateOf(0) }
     val showTop = !s.fullscreen && !findOpen
+    // the address bar starts shown (no enter animation), whatever state the page is composed in
+    val barVisible = remember { androidx.compose.animation.core.MutableTransitionState(showTop) }
+    barVisible.targetState = showTop
     val menuOpen by rememberUpdatedState(menu || backMenu || siteMenu)
     LaunchedEffect(tab.id) { s.touch(tab); menu = false; backMenu = false }
     LaunchedEffect(focused) { if (focused) { menu = false; backMenu = false; siteMenu = false } }
@@ -295,9 +304,9 @@ fun BrowserPage(s: BrowserState) {
                         IconButton(onClick = { findOpen = false; tab.webView?.clearMatches() }) { Icon(Icons.Default.Close, "Close find") }
                     }
                 }
-                Box {
+                Box(Modifier.zIndex(1f)) {
                 androidx.compose.animation.AnimatedVisibility(
-                    showTop,
+                    barVisible,
                     enter = slideInVertically(tween(220)) { -it } + fadeIn(tween(200)),
                     exit = slideOutVertically(tween(200)) { -it } + fadeOut(tween(160))
                 ) {
@@ -1383,7 +1392,7 @@ fun TabSwitcher(s: BrowserState) {
                         // hold a card to pick it up, then drag; this runs before the pager so it can take the gesture over
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                            // holding a card's title reads the title instead (see ScrollableTitle); the card is not picked up
+                            // holding a card's title shows its whole name instead (see HoldableTitle); the card is not picked up
                             val atWindow = down.position + pagerOrigin
                             if (s.titleRects.values.any { it.contains(atWindow) }) return@awaitEachGesture
                             val slop = viewConfiguration.touchSlop
@@ -1758,7 +1767,7 @@ private fun TabCard(
                     if (picked) Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = Color.Black)
                     else if (fav != null) Image(fav.asImageBitmap(), null, Modifier.size(16.dp).clip(CircleShape))
                 }
-                ScrollableTitle(
+                HoldableTitle(
                     s, tab.id, (if (tab.isPrivate) "Private · " else "") + (if (tab.home) "New tab" else tab.title.ifBlank { tab.url.ifBlank { "New tab" } }),
                     onC, Modifier.weight(1f).padding(horizontal = 10.dp)
                 )
@@ -1806,7 +1815,7 @@ private fun GroupCard(
                 Box(Modifier.size(26.dp).background(g.color, CircleShape), contentAlignment = Alignment.Center) {
                     Text("${e.tabs.size}", fontSize = 12.sp, color = Color.Black, fontWeight = FontWeight.Bold)
                 }
-                ScrollableTitle(s, g.id, g.name, onC, Modifier.weight(1f).padding(horizontal = 10.dp))
+                HoldableTitle(s, g.id, g.name, onC, Modifier.weight(1f).padding(horizontal = 10.dp))
                 IconButton(onClick = { s.groupDialog = GroupDialog.ConfirmClose(g.id) }) { Icon(Icons.Default.Close, "Close group", tint = onC) }
             }
             Column(Modifier.weight(1f).fillMaxWidth().padding(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1953,37 +1962,35 @@ private object WidthFirst : ContentScale {
 
 
 /**
- * The name on a card. Normally it is cut with "…" when it is too long. Hold it and move your finger left and right to read the
- * whole name, as in the address bar. While a title is held the card is not picked up.
+ * The name on a card. It is cut with "..." when it is too long. Hold it and the whole name shows in a small window under it, which
+ * stays until you touch somewhere else (like the name that shows when the mouse rests on a tab in a desktop browser). While a
+ * title is held the card is not picked up.
  */
 @Composable
-private fun ScrollableTitle(s: BrowserState, key: Long, text: String, color: Color, modifier: Modifier) {
-    var reading by remember { mutableStateOf(false) }
-    var offset by remember { mutableFloatStateOf(0f) }
-    var textW by remember { mutableIntStateOf(0) }
-    var boxW by remember { mutableIntStateOf(0) }
+private fun HoldableTitle(s: BrowserState, key: Long, text: String, color: Color, modifier: Modifier) {
+    var open by remember { mutableStateOf(false) }
     DisposableEffect(key) { onDispose { s.titleRects.remove(key) } }
     Box(
-        modifier.clipToBounds()
-            .onSizeChanged { boxW = it.width }
+        modifier
             .onGloballyPositioned { c -> s.titleRects[key] = c.boundsInWindow() }
-            .pointerInput(Unit) {
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { reading = true; offset = 0f },
-                    onDragEnd = { reading = false; offset = 0f },
-                    onDragCancel = { reading = false; offset = 0f }
-                ) { change, drag ->
-                    change.consume()
-                    // the finger moves left: the end of the name comes into view
-                    offset = (offset - drag.x).coerceIn(0f, (textW - boxW).coerceAtLeast(0).toFloat())
+            .pointerInput(text) { detectTapGestures(onLongPress = { open = true }) }
+    ) {
+        Text(text, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+        if (open) {
+            Popup(
+                popupPositionProvider = object : PopupPositionProvider {
+                    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+                        val x = anchorBounds.left.coerceIn(16, (windowSize.width - popupContentSize.width - 16).coerceAtLeast(16))
+                        return IntOffset(x, anchorBounds.bottom + 10)
+                    }
+                },
+                onDismissRequest = { open = false },
+                properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true)
+            ) {
+                Surface(shape = RoundedCornerShape(10.dp), color = Color.Black, border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)), shadowElevation = 6.dp) {
+                    Text(text, color = Color.White, fontSize = 15.sp, modifier = Modifier.widthIn(max = 300.dp).padding(horizontal = 14.dp, vertical = 10.dp))
                 }
             }
-    ) {
-        Text(
-            text, color = color, maxLines = 1, softWrap = false, style = MaterialTheme.typography.titleMedium,
-            overflow = if (reading) TextOverflow.Clip else TextOverflow.Ellipsis,
-            modifier = if (reading) Modifier.wrapContentWidth(Alignment.Start, unbounded = true).offset { IntOffset(-offset.roundToInt(), 0) } else Modifier,
-            onTextLayout = { textW = it.size.width }
-        )
+        }
     }
 }

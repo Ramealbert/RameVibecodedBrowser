@@ -41,6 +41,7 @@ Package: `com.example.carouselbrowser`. Sources: `app/src/main/java/com/example/
 | `AdBlock.kt` | ~100 | Host list, path list, pop-up networks, cosmetic CSS, stub responses |
 | `BrowserWebView.kt` | ~80 | `WebView` subclass: own text-selection menu, scroll numbers for the scroll bar |
 | `MainActivity.kt` | ~90 | Single activity, system bars, rotation sensor, notification permission, life cycle |
+| `DebugLog.kt` | ~35 | In-memory debug log (Settings > Debug log); call `DebugLog.log("...")` to add lines |
 | `Secrets.kt` | ~60 | Encrypts the DeepL key with the Android Keystore |
 | `Importer.kt`, `ImportScreen.kt` | ~200 | Import of bookmarks, history and link lists |
 

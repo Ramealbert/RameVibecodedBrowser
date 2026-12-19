@@ -538,6 +538,7 @@ class BrowserState(private val ctx: Context) {
     var engineUrl by mutableStateOf(ENGINES[0].second)
     var javascript by mutableStateOf(true)
     var blockThirdParty by mutableStateOf(false)
+    var debugLog by mutableStateOf(false) // records what the browser does with pages (see DebugLog); off by default
     var desktopSite by mutableStateOf(false) // desktop version for all sites
     val desktopSites = mutableStateListOf<String>() // desktop version for these sites only
     fun desktopFor(host: String) = desktopSite || host in desktopSites
@@ -1057,13 +1058,16 @@ class BrowserState(private val ctx: Context) {
     }
     private val rotateHide = Runnable { rotateTarget = null; rotateDismissed = true }
 
+    private val rotateShowAbove = 60 // degrees away from the app's direction before the button shows
+    private val rotateResetBelow = 30 // degrees away from it the phone must come back under before the button can show again
+
     private fun angleBetween(a: Int, b: Int): Int { val d = kotlin.math.abs(a - b) % 360; return if (d > 180) 360 - d else d }
 
     /**
      * Called by the sensor listener (only in the screen rotation mode "Rotation button", which ignores the system's rotation).
      * The button shows when the phone has been turned over 60 degrees away from the way the app is turned, and has stayed
-     * there for half a second. It stays for 5 seconds. After that it needs the phone to come back to within 50 degrees of the
-     * app's own direction before it can show again; between 50 and 60 degrees nothing is reset or shown.
+     * there for half a second. It stays for 5 seconds. After that it needs the phone to come back to within 30 degrees of the
+     * app's own direction before it can show again; between 30 and 60 degrees nothing is reset or shown.
      */
     fun onDeviceOrientation(degrees: Int, displayRotation: Int) {
         val portrait = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -1082,13 +1086,13 @@ class BrowserState(private val ctx: Context) {
             else -> 180
         }
         val away = angleBetween(degrees, appAngle)
-        if (away < 50) { // back near the app's own direction: the button is not needed and the next turn may show it again
+        if (away < rotateResetBelow) { // back near the app's own direction: the button is not needed and the next turn may show it again
             rotateHandler.removeCallbacks(rotateApply); rotateHandler.removeCallbacks(rotateHide)
             rotateCandidate = null; rotateTarget = null; rotateDismissed = false
             return
         }
-        if (away < 60 || rotateDismissed || rotateTarget != null) { // in between, already shown, or waiting for the reset
-            if (away < 60) { rotateHandler.removeCallbacks(rotateApply); rotateCandidate = null }
+        if (away < rotateShowAbove || rotateDismissed || rotateTarget != null) { // in between, already shown, or waiting for the reset
+            if (away < rotateShowAbove) { rotateHandler.removeCallbacks(rotateApply); rotateCandidate = null }
             return
         }
         val want: Int? = when {
@@ -1362,7 +1366,7 @@ class BrowserState(private val ctx: Context) {
         o.put("seq", seq); o.put("current", currentId)
         o.put("oled", oled); o.put("forceDark", forceDark); o.put("accent", accent.toArgb())
         o.put("engineName", engineName); o.put("engineUrl", engineUrl)
-        o.put("js", javascript); o.put("block3p", blockThirdParty); o.put("desktop", desktopSite); o.put("desktopSites", JSONArray(desktopSites.toList()))
+        o.put("js", javascript); o.put("block3p", blockThirdParty); o.put("desktop", desktopSite); o.put("debuglog", debugLog); o.put("desktopSites", JSONArray(desktopSites.toList()))
         o.put("zoom", textZoom); o.put("readerFont", readerFont); o.put("readerDark", readerDark); o.put("sens", scrollSens); o.put("adblock", adBlock); o.put("ttarget", translateTarget); o.put("inertia", swipeInertia); o.put("tengine", translateEngine); if (!forBackup) o.put("dkey", Secrets.encrypt(deeplKey)); o.put("orient", orientationMode)
         o.put("groups", JSONArray().also { a ->
             groups.forEach { a.put(JSONObject().put("id", it.id).put("name", it.name).put("color", it.color.toArgb())) }
@@ -1447,6 +1451,8 @@ class BrowserState(private val ctx: Context) {
             javascript = o.optBoolean("js", true)
             blockThirdParty = o.optBoolean("block3p", false)
             desktopSite = o.optBoolean("desktop", false)
+            debugLog = o.optBoolean("debuglog", false)
+            DebugLog.enabled = debugLog
             desktopSites.clear()
             o.optJSONArray("desktopSites")?.let { a -> for (i in 0 until a.length()) desktopSites.add(a.getString(i)) }
             textZoom = o.optInt("zoom", 100)
@@ -1776,6 +1782,34 @@ class BrowserState(private val ctx: Context) {
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, !blockThirdParty)
     }
 
+    /** The debug log with a header of what is needed to read it: versions, identity and the settings that change how pages load. */
+    fun debugReport(): String {
+        val wvPackage = runCatching { WebViewCompat.getCurrentWebViewPackage(ctx) }.getOrNull()
+        val cur = current
+        return buildString {
+            appendLine("Browser debug log")
+            appendLine("Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT}), ${android.os.Build.MODEL}")
+            appendLine("WebView ${wvPackage?.packageName} ${wvPackage?.versionName}")
+            appendLine("Current page: ${cur?.url}")
+            appendLine("User agent: ${cur?.webView?.settings?.userAgentString}")
+            appendLine("Settings: adBlock=$adBlock forceDark=$forceDark javascript=$javascript desktopAll=$desktopSite")
+            appendLine("Sites with their own settings: adOff=${adExceptions.toList()} darkOff=${darkExceptions.toList()} invert=${invertSites.toList()} compat=${compatSites.toList()} newTabsBlocked=${popupSites.toList()} desktop=${desktopSites.toList()}")
+            appendLine("Online: ${isOnline()}")
+            appendLine("----")
+            append(DebugLog.text())
+        }
+    }
+
+    fun copyDebugLog() {
+        val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+        cm?.setPrimaryClip(android.content.ClipData.newPlainText("debug log", debugReport()))
+        toast("Debug log copied (" + DebugLog.size() + " lines)")
+    }
+
+    private fun cookieNames(url: String?): String = runCatching {
+        android.webkit.CookieManager.getInstance().getCookie(url)?.split(";")?.joinToString(",") { it.substringBefore("=").trim() } ?: "none"
+    }.getOrDefault("?")
+
     /** For sites that will not work in a WebView: hand the page to Chrome, or to another browser if Chrome is not installed. */
     fun openInChrome(url: String) {
         if (url.isEmpty()) return
@@ -1846,6 +1880,13 @@ class BrowserState(private val ctx: Context) {
                     return if (r.isForMainFrame) WebResourceResponse("text/html", "utf-8", java.io.ByteArrayInputStream(HOME_HTML.toByteArray()))
                     else WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
                 }
+                if (DebugLog.enabled) {
+                    val u = r.url.toString()
+                    if (r.isForMainFrame) {
+                        val keep = setOf("user-agent", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "referer", "accept-language")
+                        DebugLog.log("request MAIN ${r.method} $u redirect=${r.isRedirect} gesture=${r.hasGesture()} " + r.requestHeaders.filterKeys { it.lowercase() in keep })
+                    } else if (u.contains("cloudflare") || u.contains("/cdn-cgi/")) DebugLog.log("request CHECK ${r.method} $u")
+                }
                 if (t.offlineForced || !isOnline()) { // no connection: the page and its files come from the saved copy
                     val copy = offline.serve(t.id, r.url.toString())
                     if (copy != null) {
@@ -1858,6 +1899,7 @@ class BrowserState(private val ctx: Context) {
                 }
                 if (!r.isForMainFrame && adBlockFor(hostOf(t.url)) && AdBlock.isBlocked(r.url)) {
                     AdBlock.blocked.incrementAndGet()
+                    DebugLog.log("blocked by ad block: ${r.url}")
                     return AdBlock.stub(r.url)
                 }
                 return null
@@ -1866,12 +1908,23 @@ class BrowserState(private val ctx: Context) {
                 zoomNs = System.nanoTime(); fastEvents = 0; sbFast = false
             }
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
+                DebugLog.log("navigate ${r.url} redirect=${r.isRedirect} main=${r.isForMainFrame} gesture=${r.hasGesture()}")
                 applySite(v, hostOf(r.url.toString())) // the next page's own settings (desktop mode) from its first request
                 // ad networks that open themselves as the page (pop-unders, redirects) are cancelled
                 if (adBlockFor(hostOf(t.url)) && AdBlock.isPopHost(r.url)) { AdBlock.blocked.incrementAndGet(); return true }
                 return false
             }
+            override fun onReceivedHttpError(v: WebView, r: WebResourceRequest, resp: WebResourceResponse) {
+                if (!DebugLog.enabled) return
+                val u = r.url.toString()
+                if (r.isForMainFrame || u.contains("cloudflare") || u.contains("/cdn-cgi/")) {
+                    val h = resp.responseHeaders
+                    val keep = h?.filterKeys { it.lowercase() in setOf("cf-mitigated", "cf-ray", "server", "location", "content-type") }
+                    DebugLog.log("http ${resp.statusCode} ${if (r.isForMainFrame) "MAIN " else ""}$u $keep")
+                }
+            }
             override fun onReceivedError(v: WebView, r: WebResourceRequest, e: android.webkit.WebResourceError) {
+                DebugLog.log("error ${e.errorCode} ${e.description} main=${r.isForMainFrame} ${r.url}")
                 if (!r.isForMainFrame) return
                 val network = e.errorCode == WebViewClient.ERROR_HOST_LOOKUP || e.errorCode == WebViewClient.ERROR_CONNECT || e.errorCode == WebViewClient.ERROR_TIMEOUT
                 // a page restored from an old history step can have lost its cached copy: load the address afresh, once
@@ -1890,6 +1943,7 @@ class BrowserState(private val ctx: Context) {
                 t.error = e.description?.toString() ?: "Could not load the page"
             }
             override fun onPageStarted(v: WebView, url: String?, f: Bitmap?) {
+                DebugLog.log("page start $url")
                 t.reader = false; t.translated = false; t.pageTranslated = false; t.painted = false; t.error = null
                 // unpainted areas show white unless force dark applies to this site (they used to be black everywhere)
                 hostOf(url ?: t.url).let { h ->
@@ -1904,6 +1958,7 @@ class BrowserState(private val ctx: Context) {
             }
             override fun onPageCommitVisible(v: WebView, url: String?) { t.painted = true; dark(v) }
             override fun onPageFinished(v: WebView, url: String?) {
+                if (DebugLog.enabled) DebugLog.log("page finish $url title=${v.title} cookies=${cookieNames(url)}")
                 if (url != null && url.startsWith(HOME_URL)) { // the home page entry: nothing to prepare
                     sync(v, url)
                     t.pendingUrl?.let { next -> t.pendingUrl = null; v.loadUrl(next) }
@@ -1932,6 +1987,11 @@ class BrowserState(private val ctx: Context) {
             }
         }
         webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(m: android.webkit.ConsoleMessage): Boolean {
+                if (DebugLog.enabled && (m.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR || m.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.WARNING))
+                    DebugLog.log("console ${m.messageLevel()} ${m.message()} (${m.sourceId()}:${m.lineNumber()})")
+                return false
+            }
             override fun onProgressChanged(v: WebView, p: Int) { t.progress = p }
             override fun onReceivedTitle(v: WebView, title: String?) { t.title = title ?: "" }
 
@@ -1957,6 +2017,7 @@ class BrowserState(private val ctx: Context) {
 
             override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean {
                 // no pop-ups the user did not ask for; and none at all on sites where new tabs are blocked
+                DebugLog.log("new window asked by ${t.url} gesture=$isUserGesture blockedSite=${hostOf(t.url) in popupSites}")
                 if (!isUserGesture || resultMsg == null || hostOf(t.url) in popupSites) {
                     if (isUserGesture && resultMsg != null) {
                         val now = SystemClock.elapsedRealtime()

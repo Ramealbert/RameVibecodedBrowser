@@ -433,6 +433,11 @@ fun SettingsScreen(s: BrowserState) {
                 SectionTitle("Privacy")
                 ClickRow("Site exceptions", "${s.adExceptions.size} for ad block, ${s.darkExceptions.size} for force dark") { exDialog = true }
                 ClickRow("Browsing history", "${s.history.size} pages") { s.historyOpen = true }
+                SwitchRow("Debug log", "Records page loads, redirects, errors and blocked requests (no cookie values, no page text) to find problems", s.debugLog) { s.debugLog = it; DebugLog.enabled = it }
+                if (s.debugLog) {
+                    ClickRow("Copy the debug log", "${DebugLog.size()} lines to the clipboard") { s.copyDebugLog() }
+                    ClickRow("Clear the debug log", "Starts a fresh one") { DebugLog.clear(); s.toast("Debug log cleared") }
+                }
                 ClickRow("Clear cookies and site data", "Signs you out of websites") { s.clearSiteData(); s.toast("Cookies and site data cleared") }
                 ClickRow("Clear cache", "Frees up storage") { s.clearCache(); s.toast("Cache cleared") }
                 ClickRow("Clear browsing history", "${s.history.size} pages") { s.history.clear(); s.toast("History cleared") }
