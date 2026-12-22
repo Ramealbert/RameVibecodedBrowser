@@ -63,7 +63,7 @@ Package: `com.example.carouselbrowser`. Sources: `app/src/main/java/com/example/
   they feel the same. Settings `scrollSens` and `swipeInertia` control them.
 - **Private tabs** use a separate WebView profile, are not saved, not in history, not in backups, and expire after 24 h.
 - **Per-site settings** are lists of host names in `BrowserState`: `adExceptions`, `darkExceptions`, `invertSites`,
-  `compatSites`, `popupSites`, `desktopSites`. They are shown in the site menu (press the site logo in the address bar) and
+  `compatSites` ("plain mode": no injected scripts, no bridges), `popupSites`, `desktopSites`. They are shown in the site menu (press the site logo in the address bar) and
   listed in Settings > Site exceptions (`SiteExceptionsDialog`).
 - **Saving.** `state.json` (AtomicFile in `filesDir`) holds tabs, groups, bookmarks, history, settings, per-site lists
   (`stateJson` writes, `applyJson` reads). Each tab also has `webstate/<id>.bin` (WebView back/forward history) and

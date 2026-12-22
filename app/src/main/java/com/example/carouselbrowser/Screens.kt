@@ -749,7 +749,7 @@ fun BoxScope.OpenedBar(s: BrowserState) {
     if (info != null) lastHolder[0] = info
     LaunchedEffect(info?.stamp) {
         if (info != null) {
-            delay(6000)
+            delay(info.durationMs)
             if (s.openedNotice?.stamp == info.stamp) s.openedNotice = null
         }
     }
@@ -765,7 +765,7 @@ fun BoxScope.OpenedBar(s: BrowserState) {
         Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFF2B2B2B), shadowElevation = 6.dp) {
             Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(l?.text ?: "", color = Color.White, fontSize = 15.sp)
-                TextButton(onClick = { l?.let { s.openTab(it.tabId) } }) { Text("OPEN", color = MaterialTheme.colorScheme.primary) }
+                TextButton(onClick = { l?.let { n -> if (n.action != null) { n.action.invoke(); s.openedNotice = null } else s.openTab(n.tabId) } }) { Text(l?.actionLabel ?: "OPEN", color = MaterialTheme.colorScheme.primary) }
             }
         }
     }

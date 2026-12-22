@@ -100,6 +100,8 @@ class Tab(val id: Long, groupId: Long? = null) {
     var offlineForced = false // the network failed: the page is being shown from its saved copy
     var fromCopy = false // the page that is loading was answered from the saved copy
     var cacheRetried = false // a page that failed with a cache error has been loaded afresh once
+    val checkHits = ArrayList<Long>() // when this tab met a Cloudflare check page lately (main thread only)
+    var checkSuggestedAt = 0L
     var painted by mutableStateOf(false)
     var pageTranslating by mutableStateOf(false)
     var pageTranslated by mutableStateOf(false)
@@ -468,7 +470,10 @@ class LinkInfo(val url: String, val text: String, val tabId: Long)
 /** What is needed to bring a closed tab (or group) back where it was. */
 class UndoTab(val id: Long, val index: Int, val url: String, val title: String, val groupId: Long?, val priv: Boolean, val created: Long, val wasCurrent: Boolean)
 class UndoGroup(val id: Long, val name: String, val color: Color)
-class OpenedNotice(val tabId: Long, val text: String, val stamp: Long = System.nanoTime())
+class OpenedNotice(
+    val tabId: Long, val text: String, val stamp: Long = System.nanoTime(),
+    val actionLabel: String = "OPEN", val action: (() -> Unit)? = null, val durationMs: Long = 6000
+)
 class UndoInfo(val tabs: List<UndoTab>, val group: UndoGroup?, val closed: Closed?, val stamp: Long = System.nanoTime())
 
 /**
@@ -1143,7 +1148,14 @@ class BrowserState(private val ctx: Context) {
     private fun desktopCfgJs(): String =
         "window.__deskCfg=" + JSONObject().put("all", desktopSite).put("hosts", JSONArray(desktopSites.toList())).toString() + ";"
 
-    private fun darkScript(): String =
+    /** The browser's scripts for every page and frame. Sites in compatibility mode get none of them, not even their names. */
+    private fun darkScript(): String = plainGate(darkScriptBody() + "\n" + MEDIA_JS)
+
+    private fun plainGate(js: String): String =
+        "(function(){var h=(function(){try{var a=location.ancestorOrigins;if(a&&a.length)return new URL(a[a.length-1]).hostname;}catch(e){}return location.hostname;})().replace(/^www\\./,'');" +
+            "if(" + JSONArray(compatSites.toList()).toString() + ".indexOf(h)>=0)return;\n" + js + "\n})();"
+
+    private fun darkScriptBody(): String =
         "window.__dkCfg=" + JSONObject().put("on", forceDark && !nativeDark).put("ex", JSONArray((darkExceptions + compatSites + invertSites).toList())).toString() + ";\n" + DARK_JS +
             "\nwindow.__invCfg=" + JSONArray(invertSites.toList()).toString() + ";\n" + INVERT_JS +
             "\n" + desktopCfgJs() + "\n" + DESKTOP_JS
@@ -1226,6 +1238,7 @@ class BrowserState(private val ctx: Context) {
      * of the page itself makes that area blend in instead of flashing white or black. Pages under force dark keep black.
      */
     private fun matchBackground(v: WebView, t: Tab) {
+        if (hostOf(v.url ?: t.url) in compatSites) return
         if (forceDarkFor(hostOf(v.url ?: t.url))) return
         v.evaluateJavascript(
             "(function(){function c(e){return e?getComputedStyle(e).backgroundColor:''}" +
@@ -1245,6 +1258,7 @@ class BrowserState(private val ctx: Context) {
     }
 
     private fun applySite(v: WebView, host: String) {
+        (v as? BrowserWebView)?.setBridges(host !in compatSites) // compatibility mode: nothing of the browser's is visible to the page
         applyInvert(v, host)
         // desktop or phone identity of this site (global setting or this site's own toggle)
         val desktop = desktopFor(host)
@@ -1792,7 +1806,7 @@ class BrowserState(private val ctx: Context) {
             appendLine("WebView ${wvPackage?.packageName} ${wvPackage?.versionName}")
             appendLine("Current page: ${cur?.url}")
             appendLine("User agent: ${cur?.webView?.settings?.userAgentString}")
-            appendLine("Settings: adBlock=$adBlock forceDark=$forceDark javascript=$javascript desktopAll=$desktopSite")
+            appendLine("Settings: adBlock=$adBlock forceDark=$forceDark javascript=$javascript desktopAll=$desktopSite blockThirdPartyCookies=$blockThirdParty")
             appendLine("Sites with their own settings: adOff=${adExceptions.toList()} darkOff=${darkExceptions.toList()} invert=${invertSites.toList()} compat=${compatSites.toList()} newTabsBlocked=${popupSites.toList()} desktop=${desktopSites.toList()}")
             appendLine("Online: ${isOnline()}")
             appendLine("----")
@@ -1804,6 +1818,26 @@ class BrowserState(private val ctx: Context) {
         val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
         cm?.setPrimaryClip(android.content.ClipData.newPlainText("debug log", debugReport()))
         toast("Debug log copied (" + DebugLog.size() + " lines)")
+    }
+
+    /**
+     * A Cloudflare check page that keeps coming back (three times within two minutes in one tab) means the site does not accept this
+     * browser's check. Nothing in the app can fix that, so the tab is offered to Chrome, which usually passes it.
+     */
+    private fun noteCheckPage(t: Tab) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        t.checkHits.add(now)
+        t.checkHits.removeAll { now - it > 120_000 }
+        if (t.checkHits.size >= 3 && now - t.checkSuggestedAt > 600_000) {
+            t.checkSuggestedAt = now
+            val url = t.url
+            if (t.id == currentId && url.startsWith("http")) {
+                openedNotice = OpenedNotice(
+                    t.id, "This site keeps asking for a check", actionLabel = "OPEN IN CHROME",
+                    action = { openInChrome(url) }, durationMs = 12000
+                )
+            }
+        }
     }
 
     private fun cookieNames(url: String?): String = runCatching {
@@ -1863,9 +1897,9 @@ class BrowserState(private val ctx: Context) {
         if (t.isPrivate) settings.cacheMode = WebSettings.LOAD_NO_CACHE
         setBackgroundColor(if (forceDark) Color.Black.toArgb() else 0xFFFFFFFF.toInt())
         setOnScrollChangeListener { _, _, y, _, oy -> onScroll(t, y, oy) }
-        addJavascriptInterface(ReaderBridge(t), "__rbridge")
-        addJavascriptInterface(MediaBridge { playing, title, artist, art, pos, dur, caps -> onMedia(t, playing, title, artist, art, pos, dur, caps) }, "__mbridge")
-        if (docStartOk) runCatching { WebViewCompat.addDocumentStartJavaScript(this, MEDIA_JS, setOf("*")) }
+        readerBridge = ReaderBridge(t)
+        mediaBridge = MediaBridge { playing, title, artist, art, pos, dur, caps -> onMedia(t, playing, title, artist, art, pos, dur, caps) }
+        setBridges(hostOf(t.url) !in compatSites)
         installDark(this, t)
         installIdentity(this)
         // a long press on a link must not start a drag of the link; text selection is left alone
@@ -1879,6 +1913,9 @@ class BrowserState(private val ctx: Context) {
                 if (r.url.host == HOME_HOST) { // the home page: answered here, nothing goes to the network
                     return if (r.isForMainFrame) WebResourceResponse("text/html", "utf-8", java.io.ByteArrayInputStream(HOME_HTML.toByteArray()))
                     else WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+                }
+                if (!r.isForMainFrame && r.url.path?.contains("/cdn-cgi/challenge-platform/h/g/orchestrate/") == true) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).post { noteCheckPage(t) }
                 }
                 if (DebugLog.enabled) {
                     val u = r.url.toString()

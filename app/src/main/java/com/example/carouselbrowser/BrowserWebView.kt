@@ -15,6 +15,27 @@ import org.json.JSONTokener
  * text actions are left out, and a "Search" action is added that opens the selection as a search in a new tab.
  */
 class BrowserWebView(context: Context) : WebView(context) {
+    /**
+     * The two objects through which a page can reach the browser (reader mode and media). A page, and any frame in it, can see
+     * them, which a challenge page may count against a browser; so sites in compatibility mode get none. A change takes effect
+     * on the next page load.
+     */
+    var readerBridge: Any? = null
+    var mediaBridge: Any? = null
+    private var bridgesOn = false
+
+    fun setBridges(on: Boolean) {
+        if (on == bridgesOn) return
+        bridgesOn = on
+        if (on) {
+            readerBridge?.let { addJavascriptInterface(it, "__rbridge") }
+            mediaBridge?.let { addJavascriptInterface(it, "__mbridge") }
+        } else {
+            removeJavascriptInterface("__rbridge")
+            removeJavascriptInterface("__mbridge")
+        }
+    }
+
     /** The page's height and the visible height, in pixels, for the browser's own scroll bar. */
     fun scrollRangePx(): Int = computeVerticalScrollRange()
     fun scrollExtentPx(): Int = computeVerticalScrollExtent()

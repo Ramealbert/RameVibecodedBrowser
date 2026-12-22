@@ -54,7 +54,8 @@ Compose BOM 2026.09.00. The whole project zip can be opened as it is; or copy `a
 - Block new tabs, Ad block off, Force dark off, Invert page on, Compatibility mode on.
 - *Force dark* uses the WebView's own algorithmic darkening (our own script is only a fallback).
 - *Invert page* inverts the whole site's colours with a colour filter on the web view (photos and video are flipped back by the page) and beats force dark.
-- *Compatibility mode* turns off ad block, dark modes and the zoom/viewport patches for that site.
+- *Compatibility mode* turns off ad block, dark modes and the zoom/viewport patches for that site, and gives the page none of the
+  browser's scripts and no browser objects (the reader and media bridges), so nothing of the browser is visible to the page.
 
 ## Files (`app/src/main/java/com/example/carouselbrowser/`)
 
@@ -83,6 +84,8 @@ Compose BOM 2026.09.00. The whole project zip can be opened as it is; or copy `a
   desktop version.
 - Reload drops a Cloudflare check token from the address first, so a check that went wrong is not repeated; in desktop mode the
   platform a page can read is set to match the desktop identity.
+- A Cloudflare check page that comes back three times within two minutes in a tab shows a notice with an OPEN IN CHROME button
+  (some sites do not accept a WebView's check; `noteCheckPage` in `BrowserState.kt`).
 - Thumbnails always fit their card by width (the width never changes), are cropped from the bottom, and are stretched only in
   height when the picture is too short for the card.
 - Thumbnails are taken with PixelCopy from the window, stored as half-size JPEGs, and cached in memory.
